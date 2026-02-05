@@ -2,10 +2,19 @@
 const inputBox = document.getElementById('input');
 const expressionDiv = document.getElementById('expression');
 const resultDiv = document.getElementById('result');
+const historyToggleButton = document.getElementById('history-toggle');
+const historyPanel = document.getElementById('history-panel');
+const historyScrim = document.getElementById('history-scrim');
+const historyCloseButton = document.getElementById('history-close');
 
 // Define expression and result variable
 let expression = '';
 let result = '';
+let isHistoryPanelOpen = false;
+let touchStartX = null;
+let touchStartY = null;
+let touchFromEdge = false;
+let touchFromPanel = false;
 
 // Define event handler for button clicks
 
@@ -50,6 +59,21 @@ const buttonClick = (event) => {
         case 'decimal':
             decimal(value);
             break;
+        case 'memory-store':
+            memoryStoreValue();
+            break;
+        case 'memory-recall':
+            memoryRecallValue();
+            break;
+        case 'memory-clear':
+            memoryClearValue();
+            break;
+        case 'memory-add':
+            adjustMemoryValue(1);
+            break;
+        case 'memory-subtract':
+            adjustMemoryValue(-1);
+            break;
     }
 
     // Update display
@@ -57,6 +81,61 @@ const buttonClick = (event) => {
 }
 
 inputBox.addEventListener('click', buttonClick);
+
+historyToggleButton?.addEventListener('click', () => {
+    toggleHistoryPanel();
+});
+
+historyScrim?.addEventListener('click', () => {
+    closeHistoryPanel();
+});
+
+historyCloseButton?.addEventListener('click', () => {
+    closeHistoryPanel();
+});
+
+document.addEventListener('keyup', (event) => {
+    if (event.key === 'Escape') {
+        closeHistoryPanel();
+    }
+});
+
+document.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1) {
+        return;
+    }
+    const touch = event.touches[0];
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    const edgeThreshold = 40;
+    touchFromEdge = !isHistoryPanelOpen && touchStartX > window.innerWidth - edgeThreshold;
+    const panelWidth = historyPanel ? historyPanel.offsetWidth : 0;
+    touchFromPanel = isHistoryPanelOpen && touchStartX > window.innerWidth - panelWidth;
+});
+
+document.addEventListener('touchend', (event) => {
+    if (touchStartX === null || touchStartY === null || event.changedTouches.length !== 1) {
+        resetTouchTracking();
+        return;
+    }
+    const touch = event.changedTouches[0];
+    const deltaX = touchStartX - touch.clientX;
+    const deltaY = Math.abs(touchStartY - touch.clientY);
+    const swipeThreshold = 60;
+    const verticalLimit = 80;
+
+    if (!isHistoryPanelOpen && touchFromEdge && deltaX > swipeThreshold && deltaY < verticalLimit) {
+        openHistoryPanel();
+    } else if (
+        isHistoryPanelOpen &&
+        touchFromPanel &&
+        touch.clientX - touchStartX > swipeThreshold &&
+        deltaY < verticalLimit
+    ) {
+        closeHistoryPanel();
+    }
+    resetTouchTracking();
+});
 
 const addValue = (value) => {
     expression += value;
@@ -88,17 +167,36 @@ const startFromResult = (value) => {
 }
 
 const submit = () => {
+    if (expression === '') {
+        return;
+    }
+    const completedExpression = expression;
     result = evaluateExpression();
     expression = '';
+    if (result === '') {
+        return;
+    }
+    const store = getCalculatorStore();
+    if (store && typeof store.addHistoryEntry === 'function') {
+        store.addHistoryEntry(completedExpression, result);
+    }
 }
 
 const evaluateExpression = () => {
-    const evalResult = eval(expression);
-    return isNaN(evalResult) || !isFinite(evalResult)
-        ? ''
-        : evalResult < 1 
-        ? parseFloat(evalResult.toFixed(10))
-        : parseFloat(evalResult.toFixed(2));
+    if (expression === '') {
+        return '';
+    }
+    try {
+        const evalResult = eval(expression);
+        return isNaN(evalResult) || !isFinite(evalResult)
+            ? ''
+            : evalResult < 1 
+            ? parseFloat(evalResult.toFixed(10))
+            : parseFloat(evalResult.toFixed(2));
+    } catch (error) {
+        console.error('Unable to evaluate expression', error);
+        return '';
+    }
 }
 
 const negate = () => {
@@ -151,3 +249,113 @@ const decimal = (value) => {
         expression += value;
     }
 }
+
+const getCalculatorStore = () => window.calculatorStore;
+
+const setHistoryPanelAria = () => {
+    const expandedValue = isHistoryPanelOpen ? 'true' : 'false';
+    historyToggleButton?.setAttribute('aria-expanded', expandedValue);
+    historyPanel?.setAttribute('aria-hidden', (!isHistoryPanelOpen).toString());
+    historyScrim?.setAttribute('aria-hidden', (!isHistoryPanelOpen).toString());
+};
+
+const openHistoryPanel = () => {
+    if (isHistoryPanelOpen) {
+        return;
+    }
+    isHistoryPanelOpen = true;
+    document.body.classList.add('history-open');
+    setHistoryPanelAria();
+};
+
+const closeHistoryPanel = () => {
+    if (!isHistoryPanelOpen) {
+        return;
+    }
+    isHistoryPanelOpen = false;
+    document.body.classList.remove('history-open');
+    setHistoryPanelAria();
+};
+
+const toggleHistoryPanel = () => {
+    if (isHistoryPanelOpen) {
+        closeHistoryPanel();
+    } else {
+        openHistoryPanel();
+    }
+};
+
+const resetTouchTracking = () => {
+    touchStartX = null;
+    touchStartY = null;
+    touchFromEdge = false;
+    touchFromPanel = false;
+};
+
+const getMemoryTargetValue = () => {
+    if (expression !== '' && !isLastCharOperator()) {
+        const operand = getCurrentOperand();
+        const numericOperand = parseFloat(operand);
+        if (!Number.isNaN(numericOperand)) {
+            return numericOperand;
+        }
+    }
+    if (result !== '') {
+        const numericResult = parseFloat(result);
+        if (!Number.isNaN(numericResult)) {
+            return numericResult;
+        }
+    }
+    return null;
+}
+
+const memoryStoreValue = () => {
+    const store = getCalculatorStore();
+    if (!store || typeof store.memoryStore !== 'function') {
+        return;
+    }
+    const value = getMemoryTargetValue();
+    if (value === null) {
+        return;
+    }
+    store.memoryStore(value);
+}
+
+const memoryClearValue = () => {
+    const store = getCalculatorStore();
+    if (!store || typeof store.memoryClear !== 'function') {
+        return;
+    }
+    store.memoryClear();
+}
+
+const memoryRecallValue = () => {
+    const store = getCalculatorStore();
+    if (!store || typeof store.memoryRecall !== 'function') {
+        return;
+    }
+    const recalled = store.memoryRecall();
+    if (recalled === null || recalled === undefined) {
+        return;
+    }
+    expression = recalled.toString();
+    result = '';
+}
+
+const adjustMemoryValue = (direction) => {
+    const store = getCalculatorStore();
+    if (!store) {
+        return;
+    }
+    const value = getMemoryTargetValue();
+    if (value === null) {
+        return;
+    }
+    if (direction === 1 && typeof store.memoryAdd === 'function') {
+        store.memoryAdd(value);
+    } else if (direction === -1 && typeof store.memorySubtract === 'function') {
+        store.memorySubtract(value);
+    }
+}
+
+setHistoryPanelAria();
